@@ -65,11 +65,12 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
 #keys kbd,#keys .mv i{max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:800 13px/1 "M PLUS Rounded 1c",system-ui,sans-serif;background:var(--ink);color:#fff;border-radius:6px;padding:4px 8px}
 #keys .mv{grid-column:1/-1;flex-direction:row;gap:5px;min-height:40px}
 #keys .mv i{min-width:25px;max-width:52px;text-align:center}#keys .mv span{margin-left:5px}
+#keys .wide{grid-column:1/-1;flex-direction:row;gap:8px;min-height:42px}#keys .held{background:#bfe3e0}
 #keys .tip{background:var(--sun)}
 #keys .on{transform:translateY(3px);box-shadow:0 1px 0 rgba(8,52,59,.55);background:var(--court)}
 #keys .mv.on{transform:none;background:var(--paper);box-shadow:0 4px 0 rgba(8,52,59,.55)}#keys .mv i.on{transform:none;background:var(--court);color:#250d02;box-shadow:none}
 @media(max-width:1080px){#keys{grid-template-columns:repeat(3,76px);gap:6px}#keys button{min-height:50px;font-size:14px}#keys kbd{max-width:70px;padding:4px 6px}body:not(.touch) #hint{left:16px;transform:none;max-width:calc(100vw - 340px)}}
-@media(max-width:620px){body:not(.touch) #hint{bottom:208px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 32px)}}
+@media(max-width:620px){body:not(.touch) #hint{bottom:262px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 32px)}}
 @media(max-width:620px){#tools{top:74px}#pips{top:72px}.side .big{font-size:26px}.side{padding:5px 8px;gap:6px}.side .nm{font-size:13px}#mid{padding:5px 8px}.side .nm{white-space:normal}}
 </style>
 <div id="hud" hidden>
@@ -93,6 +94,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
     <button data-k="d" tabindex="-1"><kbd>Shift</kbd><span>Dive</span></button>
     <button data-k="c" tabindex="-1"><kbd>F</kbd><span>Call</span></button>
     <button data-k="esc" tabindex="-1"><kbd>Esc</kbd><span>Menu</span></button>
+    <button data-k="m" tabindex="-1" class="wide"><kbd>Tab</kbd><span id="lockT">Mouse lock: off</span></button>
   </div>
   <div id="touch">
     <div id="stick"><i></i></div>
@@ -154,7 +156,7 @@ table{border-collapse:collapse;width:100%;font-size:15px}td,th{padding:6px 4px;t
     <div class="binds"></div>
     <p class="bindMsg" role="status"></p>
     <button class="btn alt resetKeys">Reset to defaults</button>
-    <p class="note" style="margin-top:12px">Mouse movement always aims, and Esc always opens the menu. Avoid Ctrl for controls you use while moving: Ctrl + W is the browser’s own shortcut for closing a tab.</p>
+    <p class="note" style="margin-top:12px">The mouse always aims, and Esc always opens the menu. Mouse lock hides the pointer so you can turn as far as you like; switch it off to use the on-screen buttons. Avoid Ctrl for controls you use while moving: Ctrl + W is the browser’s own shortcut for closing a tab.</p>
     <h2>How to run a play</h2>
     <ol>
       <li>Stand on the gold ring where the ball will land and bump it.</li>

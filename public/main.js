@@ -7,7 +7,9 @@ const num = v => Number.isFinite(+v) ? +v : 0;
 
 /* ================= scene ================= */
 const canvas = $('view');
-const R3 = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+let R3; try { R3 = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }); } catch {
+  $('playAI').textContent = '3D graphics are off'; $('menuErr').hidden = false; $('menuErr').textContent = 'This browser cannot show 3D graphics, so the game cannot start. Turn on graphics (hardware) acceleration in the browser settings and restart it, or try another browser.'; return;
+}
 R3.shadowMap.enabled = true; R3.shadowMap.type = T.PCFSoftShadowMap;
 let ratio = Math.min(window.devicePixelRatio || 1, 2);
 const scene = new T.Scene(); scene.background = new T.Color(0xbfe3e0); scene.fog = new T.Fog(0xbfe3e0, 34, 80);
@@ -187,11 +189,12 @@ function whistle() { if (!AC) return; const t = AC.currentTime, o = AC.createOsc
 function roar(v) { if (!AC) return; const t = AC.currentTime; crowdGain.gain.cancelScheduledValues(t); crowdGain.gain.setTargetAtTime(v, t, .12); crowdGain.gain.setTargetAtTime(.05, t + 1, .7); }
 
 /* ================= input ================= */
+const keyBtn = {};
 const keys = new Set(), I = { mx: 0, mz: 0, yaw: 0, j: 0, b: 0, s: 0, d: 0, c: 0 };
 /* Key bindings: one key per control, saved in this browser. Mouse buttons count as keys. */
 const ACTIONS = [['up', 'Move forward', 'In the air: hit deep'], ['down', 'Move back', 'In the air: hit short and steep'], ['left', 'Move left', 'In the air: curve left'], ['right', 'Move right', 'In the air: curve right'],
-  ['b', 'Hit', 'Bump on the ground, spike in the air, toss and hit a serve'], ['j', 'Jump', 'At the net, in front of a hitter, it is your block'], ['s', 'Set', 'Jump first for a jump set; tilt toward the teammate you want'], ['d', 'Dive', 'Save a low ball'], ['c', 'Call for the set', 'Tell your setter you want the ball']];
-const DEF = { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', b: 'Mouse0', j: 'Space', s: 'KeyQ', d: 'Shift', c: 'KeyF' };
+  ['b', 'Hit', 'Bump on the ground, spike in the air, toss and hit a serve'], ['j', 'Jump', 'At the net, in front of a hitter, it is your block'], ['s', 'Set', 'Jump first for a jump set; tilt toward the teammate you want'], ['d', 'Dive', 'Save a low ball'], ['c', 'Call for the set', 'Tell your setter you want the ball'], ['m', 'Mouse lock', 'On: the mouse turns the camera freely. Off: your pointer is free']];
+const DEF = { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', b: 'Mouse0', j: 'Space', s: 'KeyQ', d: 'Shift', c: 'KeyF', m: 'Tab' };
 const SPARE = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Control: 'd', Mouse2: 'd' };   // extras, until you assign them
 let bind = Object.assign({}, DEF), capture = null;
 const norm = c => String(c).replace(/^(Shift|Control|Alt|Meta)(Left|Right)$/, '$1');
@@ -201,8 +204,8 @@ const label = c => NICE[c] || c.replace(/^Key|^Digit/, '').replace(/^Numpad/, 'N
 const keyOf = a => label(bind[a]);
 const actionOf = c => { for (const a in bind) if (bind[a] === c) return a; return SPARE[c] || null; };
 const held = a => { for (const c of keys) if (actionOf(c) === a) return 1; return 0; };
-let camYaw = Math.PI, camPitch = 0, locked = false, lockOK = true, mouseN = .5, stick = [0, 0], touch = false, playing = false, paused = false, shake = 0, lastDir = 0;
-const act = k => { if (playing && !paused) { I[k] = (I[k] + 1) % 1000; flash(k); } };
+let camYaw = Math.PI, camPitch = 0, locked = false, mouseN = .5, stick = [0, 0], touch = false, playing = false, paused = false, shake = 0, lastDir = 0;
+const act = k => { if (k === 'm') { if (playing && !paused) setLock(!locked); return; } if (playing && !paused) { I[k] = (I[k] + 1) % 1000; flash(k); } };
 addEventListener('keydown', e => {
   const c = norm(e.code || e.key);
   if (capture) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) c === 'Escape' ? endCapture('') : assignKey(c); return; }
@@ -216,9 +219,12 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => { const c = norm(e.code || e.key); keys.delete(c); if (playing && !paused && actionOf(c)) e.preventDefault(); }); addEventListener('blur', () => keys.clear());
 addEventListener('beforeunload', e => { if (playing && keys.has('KeyW') && keys.has('Control')) e.preventDefault(); });   // Ctrl+W by accident
 canvas.addEventListener('contextmenu', e => e.preventDefault());
-function lock() { if (touch || !lockOK || locked || !canvas.requestPointerLock) return; try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { lockOK = false; }); } catch { lockOK = false; } }
-document.addEventListener('pointerlockerror', () => { lockOK = false; });
-document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && playing && !paused) togglePause(true); });
+function lock() { if (touch || set.lock === false || locked || !canvas.requestPointerLock) return; try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch {} }
+// Tab (or the on-screen button) switches mouse lock on and off; the choice is remembered
+function setLock(on) { set.lock = on; save(); if (on) lock(); else if (locked) { letGo = true; document.exitPointerLock(); } lockUI(); }
+function lockUI() { const t = $('lockT'); if (t) t.textContent = locked ? 'Mouse lock: on' : 'Mouse lock: off'; if (keyBtn.m) keyBtn.m.classList.toggle('held', locked); }
+let letGo = false;
+document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; const mine = letGo; if (!locked) letGo = false; lockUI(); if (was && !locked && !mine && playing && !paused) togglePause(true); });
 canvas.addEventListener('pointerdown', e => {
   audio(); if (e.pointerType === 'touch') { setTouch(); look = { id: e.pointerId, x: e.clientX, y: e.clientY }; return; }
   if (!playing || paused) return; lock(); press(e.button);
@@ -249,7 +255,7 @@ if (matchMedia('(hover:none) and (pointer:coarse)').matches) setTouch();
   document.querySelectorAll('#pads button').forEach(b => b.addEventListener('pointerdown', e => { e.preventDefault(); audio(); act(b.dataset.k); }));
 })();
 function readInput(myDir) {
-  if (!locked && !touch && playing && !paused) camYaw = (myDir > 0 ? Math.PI : 0) - (mouseN - .5) * 1.7;
+  if (!locked && !touch && playing && !paused) { const w = (myDir > 0 ? Math.PI : 0) - (mouseN - .5) * 1.7 - camYaw; camYaw += Math.atan2(Math.sin(w), Math.cos(w)) * .18; }
   let f = stick[1], r = stick[0]; if (!paused) { f += held('up') - held('down'); r += held('right') - held('left'); }
   const m = Math.hypot(f, r); if (m > 1) { f /= m; r /= m; } const s = Math.sin(camYaw), c = Math.cos(camYaw);
   I.mx = Math.round((s * f - c * r) * 100) / 100; I.mz = Math.round((c * f + s * r) * 100) / 100; I.yaw = Math.round(Math.atan2(s, c) * 1000) / 1000;
@@ -386,12 +392,12 @@ function drawBinds() {
   for (const a in bind) { const e = a.length === 1 ? document.querySelector(`#keys [data-k=${a}] kbd`) : document.querySelector(`#keys [data-c=${a}]`); e.textContent = keyOf(a); e.title = keyOf(a); }
   hintKey = '';
 }
-if (set.keys && typeof set.keys === 'object') { const k = {}; for (const a in DEF) if (typeof set.keys[a] === 'string') k[a] = set.keys[a].slice(0, 24); const all = Object.assign({}, DEF, k); if (new Set(Object.values(all)).size === 9) bind = all; }
+if (set.keys && typeof set.keys === 'object') { const k = {}; for (const a in DEF) if (typeof set.keys[a] === 'string') k[a] = set.keys[a].slice(0, 24); const all = Object.assign({}, DEF, k); if (new Set(Object.values(all)).size === Object.keys(DEF).length) bind = all; else if (!k.m) { all.m = ['KeyL', 'KeyM', 'KeyG', 'KeyB'].find(c => !Object.values(all).includes(c)); if (new Set(Object.values(all)).size === Object.keys(DEF).length) bind = all; } }
 document.querySelectorAll('.resetKeys').forEach(b => b.onclick = () => { bind = Object.assign({}, DEF); set.keys = bind; save(); endCapture('Back to the default keys.'); });
 function tab(b) { for (const x of b.parentNode.children) { const on = x === b; x.setAttribute('aria-pressed', on); if (capture) endCapture(''); $(x.dataset.tab).hidden = !on; } }
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => tab(b));
 // On-screen keys: click them, or watch them light up as you press the real ones
-const keyBtn = {}; document.querySelectorAll('#keys button').forEach(b => { keyBtn[b.dataset.k] = b; b.addEventListener('pointerdown', e => { e.preventDefault(); audio(); if (b.dataset.k === 'esc') togglePause(); else act(b.dataset.k); }); });
+document.querySelectorAll('#keys button').forEach(b => { keyBtn[b.dataset.k] = b; b.addEventListener('pointerdown', e => { e.preventDefault(); audio(); if (b.dataset.k === 'esc') togglePause(); else act(b.dataset.k); }); });
 const moveKeys = [...document.querySelectorAll('#keys .mv i')], flash = k => { const b = keyBtn[k]; if (!b) return; b.classList.add('on'); clearTimeout(b.t); b.t = setTimeout(() => b.classList.remove('on'), 160); };
 const doJoin = () => { const c = Net.clean($('codeIn').value); $('codeIn').value = c; if (c.length !== Net.LEN) return err(`Room codes are ${Net.LEN === 5 ? 'five' : 'four'} letters or numbers.`); open(c, 'c'); };
 $('join').onclick = doJoin; $('codeIn').onkeydown = e => { if (e.key === 'Enter') doJoin(); };
@@ -433,6 +439,7 @@ function hud(m) {
     if (m.ph === 'pre') h = m.sr === me ? 'You serve next' : m.st[t] === me && m.n > 2 ? 'Rotation: you are the setter' : 'Rotating into position';
     else if (m.ph === 'serve') h = m.sr === me ? `[${K.b}] to toss, run up, [${K.j}] to jump, [${K.b}] to hit` : t === m.sv ? 'Your team serves' : 'Get ready to receive';
     else if (m.ph === 'toss' && m.sr === me) { const q = Sim.land(fk, 3.3); if (p.y > .1) { h = `[${K.b}] at the peak`; now = b.y - p.y < 2.9; } else { h = `[${K.j}] to jump`; now = q && q.t < .5; } }
+    else if (m.ph === 'rally' && m.w === me && m.lv) h = 'Going out. Let it drop!';
     else if (m.ph === 'rally' && m.w === me && m.g) {
       if (m.tk === 2) { const q = Sim.land(fk, 3.3); if (p.y > .1) { h = `[${K.b}] to spike`; now = b.y - p.y < 2.9; } else { h = `Yours! [${K.j}] then [${K.b}]`; now = q && q.t < .48; } }
       else if (m.tk === 1) { const q = Sim.land(fk, 2.2); h = `Yours! [${K.s}] to set a teammate`; now = q && q.t < .18; }
@@ -474,7 +481,7 @@ function viewClient(dt, now) {
     const v = V.P[me], own = pred.y > 0 || pred.dive > 0 || pred.rec > 0 || pred.at < .4; v.x = pred.x; v.y = pred.y; v.z = pred.z; v.yaw = pred.yaw; v.vx = pred.vx; v.vz = pred.vz; if (own && s.ph !== 'dead') { v.st = pred.st; v.at = pred.at; }
   }
   const B = s.b, vb = V.b; [vb.x, vb.y, vb.z, vb.vx, vb.vy, vb.vz, vb.g, vb.cx] = B.map(num);
-  if (s.ph === 'rally' || s.ph === 'toss' || s.ph === 'dead') { const t = age; vb.x += vb.vx * t + .5 * vb.cx * t * t; vb.y = Math.max(.105, vb.y + vb.vy * t - .5 * vb.g * t * t); const z0 = vb.z; vb.z += vb.vz * t; if (z0 * vb.z < 0 && vb.y < 2.35) vb.z = Math.sign(z0) * .13; vb.vy -= vb.g * t; }
+  if (s.ph === 'rally' || s.ph === 'toss' || s.ph === 'dead') { const z0 = vb.z; Object.assign(vb, Sim.fly(vb, age)); vb.y = Math.max(.105, vb.y); if (z0 * vb.z < 0 && vb.y < 2.35) vb.z = Math.sign(z0) * .13; }
   const dk = Math.exp(-14 * dt); ballErr = ballErr.map(x => x * dk); vb.x += ballErr[0]; vb.y += ballErr[1]; vb.z += ballErr[2]; shown = [vb.x, vb.y, vb.z];
 }
 const look3 = new T.Vector3(0, 2, 0), camP = new T.Vector3(0, 6, 14); let lift = 0;
@@ -515,7 +522,7 @@ function loop(now) { requestAnimationFrame(loop); try { update(now, true); } cat
 try { const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)'], { type: 'text/javascript' }))); w.onmessage = () => { if (document.hidden && link) update(performance.now(), false); }; } catch {}
 document.addEventListener('visibilitychange', () => { if (document.hidden && mode === 'ai' && playing && !paused) togglePause(true); });
 
-drawBinds(); demo(); for (const b of ['playAI', 'host', 'join']) $(b).disabled = false; $('playAI').textContent = 'Play against AI';
+drawBinds(); lockUI(); demo(); for (const b of ['playAI', 'host', 'join']) $(b).disabled = false; $('playAI').textContent = 'Play against AI';
 const h = Net.clean(location.hash.slice(1)); if (h.length === Net.LEN) $('codeIn').value = h; $('codeIn').maxLength = Net.LEN;
 $('invite').onclick = async () => { const u = location.origin + '/#' + code, b = $('invite'); try { await navigator.clipboard.writeText(u); b.textContent = 'Link copied'; } catch { b.textContent = u; } setTimeout(() => { b.textContent = 'Copy invite link'; }, 4000); };
 for (const i of ['lockRoom', 'lockRoom2']) $(i).onclick = () => { locked2 = !locked2; if (link && link.ctl) link.ctl({ ctl: 'lock', on: locked2 }); hostTools(); };

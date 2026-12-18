@@ -2,7 +2,7 @@
    Units are metres and seconds. x = across the court, y = up, z = along the court, net at z = 0. */
 (function (root) {
   'use strict';
-  const NET = 2.43, NETLOW = 1.43, R = 0.105, G = 10.5, PG = 13, JUMP = 5.75, REACH = 2.3, SPEED = 6.3;
+  const NET = 2.43, NETLOW = 1.43, R = 0.105, G = 9.81, DRAG = .021, STEP = 1 / 60, PG = 13, JUMP = 5.75, REACH = 2.3, SPEED = 6.3;
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
   const rnd = (a, b) => a + Math.random() * (b - a);
   const hyp = Math.hypot;
@@ -62,35 +62,58 @@
   }
 
   /* ---------- ball flight ---------- */
-  function at(b, t) { return { x: b.x + b.vx * t + .5 * b.cx * t * t, y: b.y + b.vy * t - .5 * b.g * t * t, z: b.z + b.vz * t }; }
+  // Gravity, quadratic air drag and spin (topspin is folded into g, sidespin into cx), stepped the same way everywhere.
+  function air(b, dt) {
+    const k = DRAG * hyp(b.vx, b.vy, b.vz);
+    b.vx += (b.cx - k * b.vx) * dt; b.vy += (-b.g - k * b.vy) * dt; b.vz += -k * b.vz * dt;
+    b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+  }
+  const copy = b => ({ x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, g: b.g, cx: b.cx });
+  function fly(b, t) { const q = copy(b); while (t > 1e-4) { const d = Math.min(STEP, t); air(q, d); t -= d; } return q; }
+  // The whole coming flight, worked out once and reused until the ball changes.
+  function path(S) {
+    const b = S.b, c = S.path; if (c && c.vy === b.vy && c.y === b.y && c.x === b.x && c.vx === b.vx) return c;
+    const q = copy(b), p = [[q.x, q.y, q.z]]; let net = null;
+    for (let i = 0; i < 330 && q.y > 0; i++) { const z = q.z, x = q.x, y = q.y; air(q, STEP); p.push([q.x, q.y, q.z]); if (!net && z * q.z < 0) { const f = z / (z - q.z), ny = y + (q.y - y) * f, nx = x + (q.x - x) * f; net = { i, x: nx, y: ny, z: Math.sign(z) * .5, hit: ny < NET - .02 && Math.abs(nx) < S.HW + .3 }; } }
+    return S.path = { x: b.x, y: b.y, vx: b.vx, vy: b.vy, p, net };
+  }
   // When the ball next falls through height h, and where. Accounts for the net stopping it.
   function land(S, h) {
-    const b = S.b, disc = b.vy * b.vy + 2 * b.g * (b.y - h);
-    if (disc < 0) return null;
-    const t = (b.vy + Math.sqrt(disc)) / b.g;
-    if (t < 0) return null;
-    const q = at(b, t); q.t = t;
-    if (Math.abs(b.vz) > .01) {
-      const tn = -b.z / b.vz;
-      if (tn > 0 && tn < t) { const a = at(b, tn); if (a.y < NET - .02 && Math.abs(a.x) < S.HW + .3) { q.x = a.x; q.z = Math.sign(b.z) * .5; q.net = true; } }
+    const { p, net } = path(S);
+    for (let i = 1; i < p.length; i++) if (p[i - 1][1] >= h && p[i][1] < h) {
+      const a = p[i - 1], c = p[i], f = (a[1] - h) / (a[1] - c[1]), q = { x: a[0] + (c[0] - a[0]) * f, y: h, z: a[2] + (c[2] - a[2]) * f, t: (i - 1 + f) * STEP };
+      if (net && net.hit && net.i < i) { q.x = net.x; q.z = net.z; q.net = true; }
+      return q;
     }
-    return q;
+    return null;
   }
+  // Where a flight comes down to height h, its peak, and its height at the net
+  function trial(b, h) { const q = copy(b); let top = q.y, ny = 99, t = 0; while (t < 6) { const z = q.z, y = q.y; air(q, STEP); t += STEP; if (z * q.z < 0) ny = y + (q.y - y) * z / (z - q.z); if (q.y > top) top = q.y; if (q.y < h && q.vy < 0) break; } return { x: q.x, z: q.z, t, top, ny }; }
   function launchArc(S, tx, ty, tz, apex, g) {
     const b = S.b; b.g = g || G; b.cx = 0; apex = Math.max(apex, b.y + .25, ty + .25);
     b.vy = Math.sqrt(2 * b.g * (apex - b.y));
     const t = b.vy / b.g + Math.sqrt(2 * (apex - ty) / b.g);
     b.vx = (tx - b.x) / t; b.vz = (tz - b.z) / t;
+    for (let i = 0; i < 5; i++) { const r = trial(b, ty); b.vx += (tx - r.x) / r.t; b.vz += (tz - r.z) / r.t; b.vy += (apex - r.top) * b.g / Math.max(3, b.vy); }
   }
-  // Flat, fast ball to a floor target; slows down until it clears the net by `margin`.
+  // Fast ball to a floor target; slows down until it clears the net by `margin`.
   function launchShot(S, tx, tz, speed, margin, g, curve) {
-    const b = S.b, D = hyp(tx - b.x, tz - b.z); b.g = g; b.cx = curve || 0;
+    const b = S.b; b.g = g; b.cx = curve || 0;
     for (let i = 0; i < 40; i++) {
-      const T = D / speed; b.vx = (tx - b.x) / T - .5 * b.cx * T; b.vz = (tz - b.z) / T; b.vy = (R - b.y + .5 * g * T * T) / T;
-      const tn = -b.z / b.vz;
-      if (tn <= 0 || at(b, tn).y > NET + R + margin) return;
+      let ax = tx, az = tz, r;
+      for (let j = 0; j < 7; j++) {
+        const T = hyp(ax - b.x, az - b.z) / speed; b.vx = (ax - b.x) / T - .5 * b.cx * T; b.vz = (az - b.z) / T; b.vy = (R - b.y + .5 * g * T * T) / T;
+        r = trial(b, R); ax += (tx - r.x) * .8; az += (tz - r.z) * .8;
+      }
+      if (r.ny > NET + R + margin) return;
       speed *= .955;
     }
+  }
+  // A real swing is never perfect: small errors in speed and direction grow with distance.
+  const bell = () => (Math.random() + Math.random() + Math.random() - 1.5) / .5;
+  function mishit(b, deg, pace) {
+    const h = hyp(b.vx, b.vz), v = hyp(h, b.vy) * (1 + bell() * pace), up = Math.atan2(b.vy, h) + bell() * deg * .01745, side = Math.atan2(b.vx, b.vz) + bell() * deg * .9 * .01745;
+    b.vy = Math.sin(up) * v; b.vx = Math.sin(side) * Math.cos(up) * v; b.vz = Math.cos(side) * Math.cos(up) * v;
   }
 
   /* ---------- movement (also used by online clients to predict themselves) ---------- */
@@ -176,7 +199,7 @@
     const fwd = -(inp.mz || 0) * d, lat = (inp.mx || 0);
     const noise = (a) => { const g = rnd(0, 6.283), r = Math.sqrt(Math.random()) * a; return [Math.cos(g) * r, Math.sin(g) * r]; };
     if (kind === 'a') { spike(S, p, inp, m, false); return true; }
-    const hard = clamp((inSpeed - 8) / 12, 0, 1);
+    const hard = clamp((inSpeed - 6.5) / 10, 0, 1);
     let q = clamp(1 - hard * .5 - m * .25 - (kind === 'd' ? .12 : 0) + (kind === 's' ? .05 - hard * .3 : 0), .1, 1);
     if (S.touches === 3 || (kind === 's' && p.y > .15 && fwd > .6 && lz(S, p) < 2.6 && human)) {   // over the net
       const dump = S.touches < 3, deep = dump ? 2.4 : 6.3 + fwd * 1.6, e2 = noise((1 - q) * 2.2 + .3);
@@ -230,17 +253,20 @@
     if (inp.tgt) { tx = inp.tgt[0]; deep = Math.abs(inp.tgt[1]); }
     else {
       const fwd = -(inp.mz || 0) * d, lat = inp.mx || 0;
-      deep = (serve ? 6.2 : 5.6) + fwd * (fwd > 0 ? 2.5 : 2.4);
-      tx = aimX(S, p, inp, deep) + lat * 1.9; curve = lat * 5;
-      tx = clamp(tx, -S.HW - .7, S.HW + .7); deep = Math.min(deep, S.HL - .45);
+      deep = (serve ? 6.2 : 5.6) + fwd * (fwd > 0 ? (serve ? 2.1 : 2.75) : 2.4);
+      tx = aimX(S, p, inp, deep) + lat * 2.2; curve = lat * 5;
+      tx = clamp(tx, -S.HW - .7, S.HW + .7); deep = Math.min(deep, S.HL - .35);
     }
-    const e = (human ? .8 : sk.err) * (1 - q) * 1.5 + (human ? .12 : (serve ? .75 : .4) * sk.err), g = rnd(0, 6.28);
-    tx += Math.cos(g) * e; deep += Math.sin(g) * e;
-    let sp, margin = .1, gr = 14;
-    if (serve) { const jump = p.y > .3; sp = jump ? 14 + 4 * q : 11.5; gr = jump ? 14 : 10; margin = jump ? .12 : .3; if (!human) sp *= .85 + .15 * sk.pow; if (Math.random() < (human ? (1 - q) * .12 : .055 * sk.err)) margin = -.4; }
-    else { sp = 11.5 + 5 * hf + 2.8 * (1 - m); if (!human) sp *= sk.pow; if (Math.random() < (1 - q) * .22 + (human ? 0 : .03)) margin = -.35; }
+    let sp, margin = .1, gr = 12.6;
+    if (serve) {
+      const jump = p.y > .3; sp = jump ? 12.6 + 3 * q : 11; gr = jump ? 12.6 : G; margin = jump ? .12 : .3; if (!human) sp *= .85 + .15 * sk.pow;
+      if (!jump) curve = rnd(-1.6, 1.6);                                          // a standing serve floats and drifts
+      if (Math.random() < (human ? (1 - q) * .12 : .05 * sk.err)) margin = -.4;
+    } else { sp = 10.6 + 4.4 * hf + 2.4 * (1 - m); if (!human) sp *= sk.pow; if (Math.random() < (1 - q) * .22 + (human ? 0 : .03)) margin = -.35; }
     launchShot(S, tx, -d * deep, sp, Math.max(margin, 0), gr, curve);
-    if (margin < 0) { const tn = -b.z / b.vz; b.vy = (NET - rnd(.15, .6) - b.y + .5 * b.g * tn * tn) / tn; }
+    const loose = (1 - q) * 5 + (human ? 1.5 : 1.5 + .6 * sk.err);
+    mishit(b, serve ? loose * .8 : loose, .015 + (1 - q) * .05 + (human ? 0 : .02 * sk.err));
+    if (margin < 0) { const want = NET - rnd(.15, .6), tn = -b.z / b.vz; for (let i = 0; i < 8; i++) { const n = trial(b, .12).ny; b.vy += n === 99 ? 1 : (want - n) / tn; } }
     ev(S, serve ? 'serve' : 'spike', p.i, Math.round(hyp(b.vx, b.vy, b.vz) * 5)); setSt(p, 4);
   }
 
@@ -281,7 +307,7 @@
 
   function stepBall(S, dt) {
     const b = S.b, live = S.phase === 'rally', pz = b.z, px = b.x, py = b.y;
-    b.x += b.vx * dt + .5 * b.cx * dt * dt; b.z += b.vz * dt; b.y += b.vy * dt - .5 * b.g * dt * dt; b.vy -= b.g * dt; b.vx += b.cx * dt;
+    air(b, dt);
     if (pz !== 0 && pz * b.z <= 0 && pz !== b.z) {                                // crossing the net plane
       const f = pz / (pz - b.z), y = py + (b.y - py) * f, x = px + (b.x - px) * f, s = Math.sign(pz);
       const lt = S.last >= 0 ? S.P[S.last].t : 0;
@@ -323,7 +349,7 @@
   function assign(S) {
     const g = land(S, 1); S.g = g; if (!g) { S.who = -1; return; }
     const lt = S.last >= 0 ? S.P[S.last].t : -1, side = g.z * S.dir[0] > 0 ? 0 : 1;
-    const out = Math.abs(g.x) > S.HW + .25 || Math.abs(g.z) > S.HL + .25;
+    const f = land(S, R) || g, out = !g.net && (Math.abs(f.x) > S.HW + .22 || Math.abs(f.z) > S.HL + .22);   // judged where it would land
     S.leave = out && (side !== lt) && !S.lastBlock;
     const tch = S.touchTeam === side ? S.touches : 0;
     if (lt === side && (tch >= 3 || S.isServe)) { S.who = -1; S.side = -1; return; }
@@ -420,9 +446,9 @@
   }
   function pickShot(S, p) {
     const d = S.dir[p.t], foes = S.P.filter(q => q.t !== p.t), opt = []; let best = null, bs = -1e9;
-    for (let i = 0; i < 7; i++) opt.push([rnd(-S.HW + .5, S.HW - .5), rnd(3.2, S.HL - .7)]);
+    for (let i = 0; i < 7; i++) opt.push([rnd(-S.HW + .35, S.HW - .35), S.HL - .45 - Math.pow(Math.random(), 1.4) * (S.HL - 3.8)]);
     if (Math.random() < .12) opt.push([p.x + rnd(-1, 1), 2.4]);
-    for (const o of opt) { let m = 9; for (const f of foes) m = Math.min(m, hyp(f.x - o[0], f.z + d * o[1])); for (const f of foes) if (Math.abs(f.z) < 1.4) { const xn = p.x + (o[0] - p.x) * Math.abs(p.z) / (Math.abs(p.z) + o[1]); if (Math.abs(xn - f.x) < .7) m -= 1.6; } m += rnd(0, 2.2) * p.sk.err; if (m > bs) { bs = m; best = o; } }
+    for (const o of opt) { let m = 9; for (const f of foes) m = Math.min(m, hyp(f.x - o[0], f.z + d * o[1])); for (const f of foes) if (Math.abs(f.z) < 1.4) { const xn = p.x + (o[0] - p.x) * Math.abs(p.z) / (Math.abs(p.z) + o[1]); if (Math.abs(xn - f.x) < .7) m -= 1.6; } m += rnd(0, 2.2) * p.sk.err + o[1] * .14; if (m > bs) { bs = m; best = o; } }
     return [best[0], -d * best[1]];
   }
 
@@ -487,7 +513,7 @@
     const b = S.b, g = S.phase === 'rally' ? S.g : null;
     return {
       t: r2(S.time), ph: S.phase, pt: r2(S.pt), n: S.n, sc: S.score, se: S.sets, h: S.history, sn: S.setNo, nd: need(S), bo: S.cfg.best, dr: S.dir, sv: S.serving, sr: S.srv == null ? -1 : S.srv,
-      tc: S.touches, tt: S.touchTeam, la: S.last, w: S.who, sd: S.side == null ? -1 : S.side, tk: S.tch || 0, m: S.msg, wb: S.wonBy == null ? -1 : S.wonBy, wi: S.winner,
+      tc: S.touches, tt: S.touchTeam, la: S.last, w: S.who, sd: S.side == null ? -1 : S.side, tk: S.tch || 0, m: S.msg, lv: S.leave && S.phase === 'rally' ? 1 : 0, wb: S.wonBy == null ? -1 : S.wonBy, wi: S.winner,
       g: g ? [r2(g.x), r2(g.z), r2(g.t)] : 0, ev: S.ev, st: [setterOf(S, 0).i, setterOf(S, 1).i],
       b: [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.g, b.cx].map(r2),
       P: S.P.map(p => [r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), p.st, r2(p.at), r2(p.vx), r2(p.vz), r2(p.bx), r2(p.bz)]),
@@ -495,6 +521,6 @@
       X: S.phase === 'over' ? S.P.map(p => p.stats) : 0
     };
   }
-  const api = { create, think, step, move, pack, land, NET, R, G, REACH, SPEED, FORM };
+  const api = { create, think, step, move, pack, land, fly, NET, R, G, REACH, SPEED, FORM };
   if (typeof module !== 'undefined') module.exports = api; else root.Sim = api;
 })(this);
