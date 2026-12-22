@@ -8,9 +8,9 @@
   const hyp = Math.hypot;
   const NAMES = [['Kite', 'Harlow', 'Juno', 'Bram', 'Sol', 'Pax'], ['Vesper', 'Onyx', 'Rook', 'Mika', 'Dax', 'Wren']];
   const DIFF = {
-    easy: { spd: .92, react: .24, err: 1.3, block: .25, pow: .72 },
-    normal: { spd: 1, react: .15, err: 1, block: .42, pow: .82 },
-    hard: { spd: 1.06, react: .1, err: .75, block: .5, pow: 1.04 }
+    easy: { spd: .92, react: .24, err: 1.3, block: .25, pow: .72, dive: .12 },
+    normal: { spd: 1, react: .15, err: 1, block: .42, pow: .82, dive: .2 },
+    hard: { spd: 1.06, react: .1, err: .75, block: .5, pow: 1.04, dive: .3 }
   };
   // Service positions by rotation index (0 = position 1, the server). [right of centre, distance from net]
   const FORM = {
@@ -155,7 +155,7 @@
   /* ---------- rules ---------- */
   function award(S, team, why, who, stat) {
     if (S.phase !== 'rally' && S.phase !== 'toss' && S.phase !== 'serve') return;
-    S.phase = 'dead'; S.pt = 0; S.score[team]++; S.msg = why; S.wonBy = team; S.who = -1;
+    S.phase = 'dead'; S.pt = 0; S.score[team]++; S.sure = null; S.slowT = 0; S.msg = why; S.wonBy = team; S.who = -1;
     if (who != null && who >= 0 && stat != null) S.P[who].stats[stat]++;
     ev(S, 'point', team, why); ev(S, 'whistle');
     for (const p of S.P) { p.sw = null; if (p.y <= 0 && p.dive <= 0) setSt(p, p.t === team ? 10 : 11); }
@@ -245,10 +245,22 @@
     if (inp.yaw == null || fz < .25) return p.x;
     return p.x + fx / fz * (lz(S, p) + depth);
   }
-  function spike(S, p, inp, m, serve) {
+  // Jump timing: hitting at the top of your jump (vertical speed near zero) is the most powerful.
+  const timing = vy => Math.abs(vy) < 1.1 ? 0 : Math.abs(vy) < 2.4 ? 1 : vy > 0 ? 2 : 3;       // perfect, good, early, late
+  // The power meter after a perfect spike: an intro, then a bar that speeds up as it rises.
+  const METER = { intro: .65, run: 1.45, green: [.78, .88], yellow: [.64, .95], end: 1.8 };
+  const meter = pt => Math.max(0, Math.pow(Math.max(0, pt - METER.intro) / METER.run, 1.5));
+  function spike(S, p, inp, m, serve, o) {
     const b = S.b, d = S.dir[p.t], human = !!p.human, sk = p.sk;
-    const hf = clamp((b.y - 2.45) / 1.05, 0, 1), q = clamp(hf * .65 + (1 - m) * .4, 0, 1);
     if (!serve && S.n === 6 && isBack(S, p) && p.takeLz < 3 && b.y > NET) { fault(S, p.t, 'Back-row attack'); return; }
+    const hf = clamp((b.y - 2.45) / 1.05, 0, 1), tg = serve ? 1 : timing(p.vy), tq = serve ? 1 : clamp(1 - Math.abs(p.vy) / 4.5, 0, 1);
+    let q = o ? o.q : serve ? clamp(hf * .65 + (1 - m) * .4, 0, 1) : clamp(hf * .45 + (1 - m) * .3 + tq * .35, 0, 1);
+    if (!serve && !o) {
+      if (human) ev(S, 'jt', p.i, tg);
+      if (human && tg === 0 && m < .62 && b.y - p.y > REACH - .4 && S.cfg.meter !== false) {          // perfect: to the meter
+        S.phase = 'meter'; S.pt = 0; S.mp = p.i; p.vy = 0; setSt(p, 2); ev(S, 'perfect', p.i); return;
+      }
+    }
     let tx, deep, curve = 0;
     if (inp.tgt) { tx = inp.tgt[0]; deep = Math.abs(inp.tgt[1]); }
     else {
@@ -262,7 +274,7 @@
       const jump = p.y > .3; sp = jump ? 12.6 + 3 * q : 11; gr = jump ? 12.6 : G; margin = jump ? .12 : .3; if (!human) sp *= .85 + .15 * sk.pow;
       if (!jump) curve = rnd(-1.6, 1.6);                                          // a standing serve floats and drifts
       if (Math.random() < (human ? (1 - q) * .12 : .05 * sk.err)) margin = -.4;
-    } else { sp = 10.6 + 4.4 * hf + 2.4 * (1 - m); if (!human) sp *= sk.pow; if (Math.random() < (1 - q) * .22 + (human ? 0 : .03)) margin = -.35; }
+    } else { sp = 10.6 + 3.4 * hf + 1.8 * (1 - m) + 1.8 * tq + (o ? o.boost : 0); if (!human) sp *= sk.pow; if (Math.random() < (1 - q) * .22 + (human ? 0 : .03)) margin = -.35; }
     launchShot(S, tx, -d * deep, sp, Math.max(margin, 0), gr, curve);
     const loose = (1 - q) * 5 + (human ? 1.5 : 1.5 + .6 * sk.err);
     mishit(b, serve ? loose * .8 : loose, .015 + (1 - q) * .05 + (human ? 0 : .02 * sk.err));
@@ -270,13 +282,43 @@
     ev(S, serve ? 'serve' : 'spike', p.i, Math.round(hyp(b.vx, b.vy, b.vz) * 5)); setSt(p, 4);
   }
 
+  function resolveMeter(S, p, inp, v) {
+    const b = S.b, d = S.dir[p.t], grade = v >= METER.green[0] && v <= METER.green[1] ? 0 : v >= METER.yellow[0] && v <= METER.yellow[1] ? 1 : 2;
+    S.phase = 'rally'; S.pt = 0; S.mp = -1; ev(S, 'meter', p.i, grade);
+    if (grade === 0) {                                                            // guaranteed: in, unblockable, untouchable
+      S.sure = p.t; S.slowT = 1; b.x = clamp(b.x, -S.HW + .3, S.HW - .3);
+      const fwd = -(inp.mz || 0) * d, lat = inp.mx || 0; let tx, deep;
+      if (hyp(fwd, lat) > .3) { deep = 5.6 + fwd * 2.4; tx = aimX(S, p, inp, deep) + lat * 2.2; } else { const t = pickShot(S, p); tx = t[0]; deep = Math.abs(t[1]); }
+      tx = clamp(tx, -S.HW + .7, S.HW - .7); deep = clamp(deep, 2.6, S.HL - 1);
+      launchShot(S, tx, -d * deep, 20, .3, 12.6, 0);
+      ev(S, 'spike', p.i, Math.round(hyp(b.vx, b.vy, b.vz) * 5)); setSt(p, 4);
+    } else {
+      let aim = inp; if (grade === 1) { S.slowT = .6; if (hyp(inp.mx || 0, inp.mz || 0) < .3) aim = Object.assign({}, inp, { tgt: pickShot(S, p) }); }   // yellow finds open court
+      spike(S, p, aim, .2, false, grade === 1 ? { q: .97, boost: 4 } : { q: .1, boost: -2.5 });
+    }
+  }
+  function meterStep(S, inputs) {
+    const p = S.P[S.mp], v = meter(S.pt);
+    for (const q of S.P) {                                                        // keys pressed during the cut scene do nothing later
+      const r = inputs && inputs[q.i]; if (!q.human || !r || !q.e) continue;
+      for (const k of ['j', 's', 'd', 'c']) q.e[k] = r[k];
+      if (q !== p && r.b !== q.e.b) q.e.b = r.b;
+    }
+    const r = p && p.human && inputs && inputs[p.i];
+    if (!p || !p.human) return resolveMeter(S, p || S.P[S.last], { mx: 0, mz: 0 }, .7);
+    let press = false;
+    if (r && p.e && r.b !== p.e.b) { p.e.b = r.b; press = S.pt > METER.intro; }
+    if (press) { const mt = Number(r.mt); return resolveMeter(S, p, r, Number.isFinite(mt) && Math.abs(mt - v) < .35 ? mt : v); }
+    if (S.pt > METER.intro + METER.end) resolveMeter(S, p, r || { mx: 0, mz: 0 }, 9);
+  }
   function tryContact(S, p, inp, dt) {
     const w = p.sw; if (!w) return;
+    if (S.sure != null && p.t !== S.sure) { p.sw = null; return; }                 // a green-meter kill cannot be touched
     const b = S.b, dx = b.x - p.x, dz = b.z - p.z, dy = b.y - p.y, h = hyp(dx, dz), x = p.human ? (p.remote ? .28 : .1) : 0;
     w.t -= dt; let m = 9;
     if (b.z * S.dir[p.t] > -.12 || S.phase === 'toss') {
       if (w.k === 'b' && dy > .05 && dy < 2.15) m = h / (1.2 + x);
-      else if (w.k === 'd' && dy < 1.35) m = h / (1.45 + x);
+      else if (w.k === 'd' && dy < 1.35) m = h / (w.roll === false ? .4 : 1.45 + x);       // most AI dives come up short
       else if (w.k === 's' && dy > 1.3 && dy < 3.05) m = h / (1.1 + x);
       else if (w.k === 'a' || w.k === 'v') m = hyp(dx, dz, (b.y - p.y - REACH) * .9) / (1.12 + x);
     }
@@ -291,7 +333,7 @@
 
   function tryBlock(S, p) {
     const b = S.b, d = S.dir[p.t], l = b.z * d;
-    if (S.isServe || p.y < .2 || p.sw || S.last < 0 || S.P[S.last].t === p.t || p.blk === S.lastT || isBack(S, p)) return false;
+    if (S.isServe || S.sure != null || p.y < .2 || p.sw || S.last < 0 || S.P[S.last].t === p.t || p.blk === S.lastT || isBack(S, p)) return false;
     if (b.vz * d < 2 || l < -.5 || l > .45 || lz(S, p) > 1.25 || Math.abs(b.x - p.x) > .72) return false;
     const dy = b.y - p.y; if (dy < 1.7 || dy > 2.85) return false;
     p.blk = S.lastT;
@@ -401,7 +443,8 @@
         if (h && h.z * d > .25 && h.z * d < 5.5 && Math.abs(h.x) < S.HW + 1 && !(back && h.z * d < 3)) {
           const tx = h.x, tz = h.z + d * .3, m = hyp(tx - p.x, tz - p.z), run = m / (SPEED * sk.spd);
           if (p.y <= 0) {
-            if (h.t < .4 && m < 1.1) inp.edge.j = 1;
+            if (A.jk !== S.lastT) { A.jk = S.lastT; A.jt = bell() * .075 * sk.err; }
+            if (h.t < .4 + A.jt && m < 1.1) inp.edge.j = 1;
             else if (h.t - .42 > run + .12) go(clamp(tx, -S.HW, S.HW) + (Math.sign(tx) || 1) * .6, h.z + d * 2.4); else go(tx, tz);
             if (h.t < .4 && m >= 1.1) go(tx, tz);
           } else { go(tx, tz, .6); if (h.t < .06) inp.edge.b = 1; }
@@ -415,7 +458,8 @@
         go(s2.x, Math.max(.45, s2.z * d) * d); if (s2.t < .07) inp.edge.s = 1;
       } else {                                                                                             // pass / dig
         const g = land(S, .95) || S.g; if (g) {
-          const m = go(g.x, Math.max(.5, g.z * d + .25) * d), can = SPEED * sk.spd * g.t + .75;
+          if (A.rk !== S.lastT) { A.rk = S.lastT; A.rx = bell() * .6 * sk.err; A.rz = bell() * .85 * sk.err; }   // first read of the ball is off
+          const k = clamp(g.t / 1.1, 0, 1), m = go(g.x + A.rx * k, Math.max(.5, g.z * d + .25 + A.rz * k) * d), can = SPEED * sk.spd * g.t + .75;
           if (m > can && g.t < .55 && g.t > .12 && m < 4.6 && p.dive <= 0 && p.y <= 0) inp.edge.d = 1;
           else if (g.t < .09) inp.edge.b = 1;
           if (t === 2) inp.tgt = [rnd(-3, 3), 0];
@@ -454,10 +498,12 @@
 
   /* ---------- one fixed step ---------- */
   function step(S, dt, inputs) {
-    S.time += dt; S.pt += dt;
+    S.pt += dt; if (S.slowT > 0) S.slowT -= dt;
     const hs = [0, 1].map(t => S.P.some(p => p.t === t && p.human)), D = DIFF[S.cfg.diff] || DIFF.normal;
-    for (const p of S.P) p.sk = p.human ? DIFF.hard : (hs[p.t] && !hs[1 - p.t] ? { spd: 1, react: .14, err: .8, block: .45, pow: .85 } : D);
+    for (const p of S.P) p.sk = p.human ? DIFF.hard : (hs[p.t] && !hs[1 - p.t] ? { spd: 1, react: .14, err: .8, block: .45, pow: .85, dive: .2 } : D);
     const b = S.b, srv = server(S); S.srv = srv.i;
+    if (S.phase === 'meter') return meterStep(S, inputs);                          // the world holds still
+    S.time += dt;
     if (S.phase === 'pre') {
       if (S.pt > 1.9) { S.phase = 'serve'; S.pt = 0; S.touches = 0; S.touchTeam = -1; S.last = -1; S.prevAtk = null; S.assist = -1; S.isServe = false; S.lastBlock = false; S.who = -1; srv.x = srv.bx; srv.z = srv.bz; for (const p of S.P) { p.ai = {}; p.sw = null; p.rec = 0; } ev(S, 'whistle'); }
     } else if (S.phase === 'serve' && S.pt > 8) fault(S, S.serving, 'Eight-second serve violation');
@@ -484,6 +530,7 @@
         if (m > .15 && m < 2 && b.y > p.y + 1.6) { p.x += dx / m * 1.7 * dt; p.z += dz / m * 1.7 * dt; }
       }
       move(S, p, inp, dt);
+      if (!p.human && p.sw && p.sw.k === 'd' && p.sw.roll == null) p.sw.roll = Math.random() < p.sk.dive;
       if (p.i === S.srv && S.phase === 'serve') {
         const dd = S.dir[p.t]; b.x = p.x + .28 * dd; b.y = p.y + 1.15; b.z = p.z - dd * .35; b.vx = b.vy = b.vz = b.cx = 0; b.g = G; setSt(p, 12);
         if (e.b) { S.phase = 'toss'; S.pt = 0; b.vy = 8.5; b.vz = -dd * (p.human ? (-(inp.mz || 0) * dd > .4 ? 1.3 : .3) : 1.05); b.x = p.x; p.cd = .35; setSt(p, 9); ev(S, 'toss', p.i); }
@@ -513,7 +560,7 @@
     const b = S.b, g = S.phase === 'rally' ? S.g : null;
     return {
       t: r2(S.time), ph: S.phase, pt: r2(S.pt), n: S.n, sc: S.score, se: S.sets, h: S.history, sn: S.setNo, nd: need(S), bo: S.cfg.best, dr: S.dir, sv: S.serving, sr: S.srv == null ? -1 : S.srv,
-      tc: S.touches, tt: S.touchTeam, la: S.last, w: S.who, sd: S.side == null ? -1 : S.side, tk: S.tch || 0, m: S.msg, lv: S.leave && S.phase === 'rally' ? 1 : 0, wb: S.wonBy == null ? -1 : S.wonBy, wi: S.winner,
+      tc: S.touches, tt: S.touchTeam, la: S.last, w: S.who, sd: S.side == null ? -1 : S.side, tk: S.tch || 0, m: S.msg, mp: S.phase === 'meter' ? S.mp : -1, sl: S.slowT > 0 ? 1 : 0, lv: S.leave && S.phase === 'rally' ? 1 : 0, wb: S.wonBy == null ? -1 : S.wonBy, wi: S.winner,
       g: g ? [r2(g.x), r2(g.z), r2(g.t)] : 0, ev: S.ev, st: [setterOf(S, 0).i, setterOf(S, 1).i],
       b: [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.g, b.cx].map(r2),
       P: S.P.map(p => [r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), p.st, r2(p.at), r2(p.vx), r2(p.vz), r2(p.bx), r2(p.bz)]),
@@ -521,6 +568,6 @@
       X: S.phase === 'over' ? S.P.map(p => p.stats) : 0
     };
   }
-  const api = { create, think, step, move, pack, land, fly, NET, R, G, REACH, SPEED, FORM };
+  const api = { create, think, step, move, pack, land, fly, meter, METER, NET, R, G, REACH, SPEED, FORM };
   if (typeof module !== 'undefined') module.exports = api; else root.Sim = api;
 })(this);

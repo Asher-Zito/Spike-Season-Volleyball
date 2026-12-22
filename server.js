@@ -56,7 +56,7 @@ const num = (v, a, b) => { v = Number(v); return Number.isFinite(v) ? Math.min(b
 const name = s => String(s == null ? '' : s).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').trim().slice(0, 12) || 'Guest';
 function cleanGuest(d) {
   const i = d.i && typeof d.i === 'object' ? d.i : null, c = k => Math.floor(num(i[k], 0, 1000));
-  return { r: 'c', n: name(d.n), w: Number.isInteger(d.w) && d.w >= 0 && d.w < 12 ? d.w : null, i: i ? { mx: num(i.mx, -1, 1), mz: num(i.mz, -1, 1), yaw: num(i.yaw, -7, 7), j: c('j'), b: c('b'), s: c('s'), d: c('d'), c: c('c') } : 0 };
+  return { r: 'c', n: name(d.n), w: Number.isInteger(d.w) && d.w >= 0 && d.w < 12 ? d.w : null, i: i ? { mt: i.mt == null ? undefined : num(i.mt, 0, 1.5), mx: num(i.mx, -1, 1), mz: num(i.mz, -1, 1), yaw: num(i.yaw, -7, 7), j: c('j'), b: c('b'), s: c('s'), d: c('d'), c: c('c') } : 0 };
 }
 
 /* ---------- rooms ---------- */
